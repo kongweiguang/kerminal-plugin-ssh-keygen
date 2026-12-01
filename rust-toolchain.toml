@@ -1,0 +1,5 @@
+# @author kongweiguang
+[toolchain]
+channel = "1.98.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
