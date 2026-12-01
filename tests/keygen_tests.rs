@@ -1424,6 +1424,7 @@ fn panel_manifest_and_l10n_integrity() {
         .map(String::as_str)
         .collect();
     let valid_icons: BTreeSet<&str> = [
+        "icon.svg",
         "key-round",
         "sparkles",
         "trash",

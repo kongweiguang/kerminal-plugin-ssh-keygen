@@ -10,19 +10,20 @@
     "zh-CN": "本地生成、查看已有密钥、部署公钥与改密保存 OpenSSH 密钥对"
   },
   "version": "0.1.0",
-  "api": "^1.1",
+  "api": ">=1.1.0 <2.0.0",
   "publisher": "kongweiguang",
   "license": "GPL-3.0-or-later",
+  "repository": "https://github.com/kongweiguang/kerminal-plugin-ssh-keygen",
   "categories": ["security"],
-  "icon": "key-round",
+  "icon": "icon.svg",
   "permissions": ["full-access", "clipboard.write", "hosts.list", "ssh.exec"],
   "runtime": {
     "kind": "sidecar",
     "main": {
-      "windows-x86_64": "bin/sidecar.exe",
-      "linux-x86_64": "bin/sidecar",
-      "macos-x86_64": "bin/sidecar",
-      "macos-aarch64": "bin/sidecar"
+      "windows-x86_64": "bin/kerminal-plugin-sidecar.exe",
+      "linux-x86_64": "bin/kerminal-plugin-sidecar",
+      "macos-x86_64": "bin/kerminal-plugin-sidecar",
+      "macos-aarch64": "bin/kerminal-plugin-sidecar"
     },
     "activation": "on-demand"
   },
@@ -33,7 +34,7 @@
         "title": "%tool.title%",
         "view": "keygen.panel",
         "scope": "window",
-        "icon": "key-round"
+        "icon": "icon.svg"
       }
     ]
   },
