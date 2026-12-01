@@ -1,18 +1,18 @@
 # @author kongweiguang
-# 娲剧敓鑷?SDK 妯℃澘 sdk/templates/release.yml锛氭湰鎻掍欢锛坘erminal-plugin-net-scanner锛夋槸绾?Rust Sidecar锛?
-# 鏋勫缓涓庢牎楠屽鐢?`kerminal-plugin build/check/package` 涓庣湡瀹炰簩杩涘埗 conformance锛屼繚鐣欏洓骞冲彴鍙戝竷鐭╅樀銆?
-# 澹版槑寮忓師鐢熻鍥撅紙resources/views/锛夈€佹湰鍦板寲瀛楀吀锛坮esources/l10n/锛変笌鍥炬爣锛坮esources/icon.svg锛?
-# 鐢?CLI 闅?resources/** 鍘熸牱澶嶅埗鍒板寘鏍癸紝鏃犻渶棰濆鍓嶇鏋勫缓姝ラ銆?
-# 鍙戝竷鍓嶇疆鏉′欢锛堟湭婊¤冻鍓嶄笉寰楁帹閫?v* 鏍囩锛夛細浠撳簱鍙橀噺 KERMINAL_SDK_REF 蹇呴』鎸囧悜鍚屾椂鍖呭惈
-# sdk/cli銆乻dk/protocol 涓?sdk/rust 鐨勫畬鏁?40 浣嶆彁浜?SHA銆傚彲閫夊彉閲?KERMINAL_SDK_REPOSITORY锛堥粯璁?
-# kongweiguang/Kerminal锛夈€並ERMINAL_PLUGIN_OFFICIAL锛堝畼鏂逛繚鐣?ID 浣跨敤 true锛夛紱绉佹湁 SDK
-# 浠撳簱鍙厤缃?Secret KERMINAL_SDK_TOKEN銆?
-# 浠绘剰 v* tag锛堝惈姝ｅ紡鍜岄鍙戝竷锛夌殑 macOS Sidecar 浠呭仛鏈湴 ad-hoc 绛惧悕鍜屼弗鏍兼牎楠岋紝
-# 浠ヤ繚鐣?Mach-O 绛惧悕瀹屾暣鎬т笌 Apple Silicon 鐨勬墽琛屽吋瀹规€э紝涓嶄緷璧?Developer ID 鎴?Apple 鍏瘉銆?
-# 涓嶄慨鏀?Gatekeeper 绛栫暐锛況unner 涓婇獙璇侀€氳繃涓嶄唬琛ㄤ笅杞藉悗鑳介€氳繃 Gatekeeper銆?
-# 渚濊禆閿佸畾闂ㄧ锛歋DK CLI 鐨?cargo build 涓嶅甫 --locked锛坰dk/cli/src/build.rs锛夛紝鍥犳鏈粨搴?
-# 鍦ㄧ湡瀹炴瀯寤哄墠鐢?`cargo fetch --locked` 楠岃瘉宸叉彁浜ょ殑 Cargo.lock 涓庢墍妫€鍑虹殑 SDK 渚濊禆涓€鑷达紝
-# 鏋勫缓鍚庡啀娆＄‘璁?Cargo.lock 鐩稿妫€鍑烘棤浠讳綍鍙樺寲锛屼换浣曚笉涓€鑷撮兘涓嶈兘杩涘叆鎵撳寘涓庡彂甯冦€?
+# 派生自 SDK 模板 sdk/templates/release.yml：本插件（kerminal-plugin-ssh-keygen）是纯 Rust Sidecar，
+# 构建与校验复用 `kerminal-plugin build/check/package` 与真实二进制 conformance，保留四平台发布矩阵。
+# 声明式原生视图（resources/views/）、本地化字典（resources/l10n/）与图标（resources/icon.svg）
+# 由 CLI 随 resources/** 原样复制到包根，无需额外前端构建步骤。
+# 发布前置条件（未满足前不得推送 v* 标签）：仓库变量 KERMINAL_SDK_REF 必须指向同时包含
+# sdk/cli、sdk/protocol 与 sdk/rust 的完整 40 位提交 SHA。可选变量 KERMINAL_SDK_REPOSITORY（默认
+# kongweiguang/Kerminal）、KERMINAL_PLUGIN_OFFICIAL（官方保留 ID 使用 true）；私有 SDK
+# 仓库可配置 Secret KERMINAL_SDK_TOKEN。
+# 任意 v* tag（含正式和预发布）的 macOS Sidecar 仅做本地 ad-hoc 签名和严格校验，
+# 以保留 Mach-O 签名完整性与 Apple Silicon 的执行兼容性，不依赖 Developer ID 或 Apple 公证。
+# 不修改 Gatekeeper 策略；runner 上验证通过不代表下载后能通过 Gatekeeper。
+# 依赖锁定门禁：SDK CLI 的 cargo build 不带 --locked（sdk/cli/src/build.rs），因此本仓库
+# 在真实构建前用 `cargo fetch --locked` 验证已提交的 Cargo.lock 与所检出的 SDK 依赖一致，
+# 构建后再次确认 Cargo.lock 相对检出无任何变化，任何不一致都不能进入打包与发布。
 name: Release Kerminal plugin
 
 on:
@@ -57,18 +57,18 @@ jobs:
               manifest = json.load(source)
           version = manifest.get('version')
           if not isinstance(version, str) or not re.fullmatch(r'[0-9A-Za-z.+-]+', version):
-              raise SystemExit('娓呭崟 version 鏃犳晥')
+              raise SystemExit('清单 version 无效')
           if os.environ['GITHUB_REF_NAME'] != 'v' + version:
-              raise SystemExit('tag 蹇呴』涓ユ牸绛変簬娓呭崟鐗堟湰鍓嶅姞 v')
-          # 鐭╅樀骞冲彴涓庢竻鍗曞０鏄庨€愰」鐩哥瓑锛氫换浣曟柊澧炲钩鍙版垨婕忓垪閮芥槑纭け璐ワ紝
-          # 閬垮厤鏈潵娓呭崟鏀瑰姩鍚庣煩闃甸潤榛樺皯鎵撲竴涓钩鍙扮殑鍖呫€?
+              raise SystemExit('tag 必须严格等于清单版本前加 v')
+          # 矩阵平台与清单声明逐项相等：任何新增平台或漏列都明确失败，
+          # 避免未来清单改动后矩阵静默少打一个平台的包。
           matrix_platforms = ['windows-x86_64', 'linux-x86_64', 'macos-x86_64', 'macos-aarch64']
           runtime = manifest.get('runtime', {}).get('kind')
           if runtime == 'sidecar':
               declared = list(manifest['runtime'].get('main', {}).keys())
               if sorted(declared) != sorted(matrix_platforms):
                   raise SystemExit(
-                      '娓呭崟 runtime.main 骞冲彴蹇呴』涓庡彂甯冪煩闃靛畬鍏ㄤ竴鑷达細'
+                      '清单 runtime.main 平台必须与发布矩阵完全一致：'
                       f'expected={sorted(matrix_platforms)}, actual={sorted(declared)}'
                   )
               include = [
@@ -78,17 +78,17 @@ jobs:
                   {'platform': 'macos-aarch64', 'runner': 'macos-15', 'target': 'aarch64-apple-darwin'},
               ]
           elif runtime == 'none':
-              # 鏈伐浣滄祦闈㈠悜鏈彃浠?Sidecar 鍙戝竷锛沶one 杩愯褰㈡€佷繚鐣欏崟骞冲彴 any 鐭╅樀锛?
-              # publish 渚у悓鏍锋寜 any 鏀剁揣锛屼笉瀹ｇО閫氱敤澶氬钩鍙拌兘鍔涖€?
+              # 本工作流面向本插件 Sidecar 发布；none 运行形态保留单平台 any 矩阵，
+              # publish 侧同样按 any 收紧，不宣称通用多平台能力。
               include = [{'platform': 'any', 'runner': 'ubuntu-22.04', 'target': ''}]
           else:
-              raise SystemExit('鏈煡 runtime.kind锛涙敮鎸?sidecar 鍜?none')
+              raise SystemExit('未知 runtime.kind；支持 sidecar 和 none')
           repository = os.environ['SDK_REPOSITORY']
           revision = os.environ['SDK_REF']
           if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository):
-              raise SystemExit('KERMINAL_SDK_REPOSITORY 蹇呴』鏄?GitHub owner/repository')
+              raise SystemExit('KERMINAL_SDK_REPOSITORY 必须是 GitHub owner/repository')
           if not re.fullmatch(r'[0-9a-fA-F]{40}', revision):
-              raise SystemExit('璇峰皢浠撳簱鍙橀噺 KERMINAL_SDK_REF 璁剧疆涓哄寘鍚?CLI 鐨?40 浣嶆彁浜?SHA')
+              raise SystemExit('请将仓库变量 KERMINAL_SDK_REF 设置为包含 CLI 的 40 位提交 SHA')
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               print('matrix=' + json.dumps({'include': include}, separators=(',', ':')), file=output)
               print('platforms=' + json.dumps([entry['platform'] for entry in include], separators=(',', ':')), file=output)
@@ -126,13 +126,13 @@ jobs:
         shell: pwsh
         working-directory: .kerminal-sdk
         run: |
-          # CLI 浠ヤ粨搴撳伐浣滃尯鎴愬憳瀹夎锛坘erminal-plugin-protocol.workspace = true锛?
-          # 璺緞鎸囧悜 sdk/protocol锛夛紝Sidecar 渚濊禆 sdk/rust锛氫笁鑰呯己涓€锛屾瀯寤轰細鍦?
-          # 鍚庣画闃舵鎵嶅け璐ワ紝杩欓噷鍦ㄥ畨瑁?CLI 鍓嶄竴骞舵樉寮忔牳楠屻€?
+          # CLI 以仓库工作区成员安装（kerminal-plugin-protocol.workspace = true，
+          # 路径指向 sdk/protocol），Sidecar 依赖 sdk/rust：三者缺一，构建会在
+          # 后续阶段才失败，这里在安装 CLI 前一并显式核验。
           $required = @('sdk/cli/Cargo.toml', 'sdk/protocol/Cargo.toml', 'sdk/rust/Cargo.toml')
           $missing = @($required | Where-Object { -not (Test-Path -LiteralPath $_) })
           if ($missing.Count -gt 0) {
-            throw "鎸囧畾鐨?SDK 鎻愪氦缂哄皯蹇呴渶鐩綍锛?($missing -join ', ')锛涜閫夋嫨鍚屾椂鍖呭惈 sdk/cli銆乻dk/protocol 涓?sdk/rust 鐨勬彁浜ゃ€?
+            throw "指定的 SDK 提交缺少必需目录：$($missing -join ', ')；请选择同时包含 sdk/cli、sdk/protocol 与 sdk/rust 的提交。"
           }
           $toolRoot = Join-Path $env:RUNNER_TEMP 'kerminal-plugin-tools'
           cargo install --path sdk/cli --locked --root $toolRoot
@@ -148,22 +148,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # CLI 鐨?cargo build 涓嶅甫 --locked锛屼細鍦ㄩ渶瑕佹椂鏀瑰啓 Cargo.lock锛涘厛鐢?`cargo fetch
-          # --locked` 鍦ㄧ湡瀹炴瀯寤哄墠楠岃瘉閿佹枃浠讹細閿佹枃浠剁己澶便€佷笌 Cargo.toml 鎴栨墍妫€鍑?SDK 渚濊禆
-          # 鐨勮В鏋愪笉涓€鑷撮兘浼氬湪姝ゅけ璐ャ€傛鏃舵彃浠朵晶 Cargo.toml 浠嶆寚鍚?.kerminal-sdk 璺緞锛?
-          # 鍥犳鏍￠獙瑕嗙洊鐨勬槸銆屾湰妫€鍑?+ 鎸囧畾 SDK 鎻愪氦銆嶇殑瀹屾暣渚濊禆鍥俱€?
+          # CLI 的 cargo build 不带 --locked，会在需要时改写 Cargo.lock；先用 `cargo fetch
+          # --locked` 在真实构建前验证锁文件：锁文件缺失、与 Cargo.toml 或所检出 SDK 依赖
+          # 的解析不一致都会在此失败。此时插件侧 Cargo.toml 仍指向 .kerminal-sdk 路径，
+          # 因此校验覆盖的是「本检出 + 指定 SDK 提交」的完整依赖图。
           if [ ! -f Cargo.lock ]; then
-            echo '::error::浠撳簱鏈彁浜?Cargo.lock锛涘彂甯冨繀椤诲湪閿佸畾鐨勪緷璧栦笂鏋勫缓銆?
+            echo '::error::仓库未提交 Cargo.lock；发布必须在锁定的依赖上构建。'
             exit 1
           fi
-          # 鍏堝垽瀹氳窡韪姸鎬佸啀鍒ゅ畾鑴忕姸鎬侊細鏈窡韪枃浠跺悓鏍蜂細鍑虹幇鍦?git status 閲岋紝
-          # 椤哄簭棰犲€掍細璁╂湭璺熻釜閿佹枃浠舵姤鍑恒€屽伐浣滄爲鍙樺寲銆嶈繖鏉′笉鍑嗙‘鐨勪俊鎭€?
+          # 先判定跟踪状态再判定脏状态：未跟踪文件同样会出现在 git status 里，
+          # 顺序颠倒会让未跟踪锁文件报出「工作树变化」这条不准确的信息。
           if ! git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
-            echo '::error::Cargo.lock 鏈 git 璺熻釜锛屽彂甯冨繀椤诲湪閿佸畾鐨勪緷璧栦笂鏋勫缓銆?
+            echo '::error::Cargo.lock 未被 git 跟踪，发布必须在锁定的依赖上构建。'
             exit 1
           fi
           if [ -n "$(git status --porcelain -- Cargo.lock)" ]; then
-            echo '::error::Cargo.lock 瀛樺湪鏈彁浜ょ殑宸ヤ綔鏍戞垨绱㈠紩鍙樺寲锛屾嫆缁濆彂甯冦€?
+            echo '::error::Cargo.lock 存在未提交的工作树或索引变化，拒绝发布。'
             exit 1
           fi
           cargo fetch --locked
@@ -177,11 +177,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & kerminal-plugin check .kerminal/build --platform $env:PLUGIN_PLATFORM @policy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          # 鏋勫缓鍚庨€愬瓧鑺傛瘮瀵?Cargo.lock锛歠etch --locked 鍙瘉鏄庢瀯寤哄墠鐨勯攣鏂囦欢鏈夋晥锛?
-          # 鏃犳硶瑕嗙洊鏋勫缓鏈熼棿鎵€鏈夊啓閿佹枃浠剁殑璺緞锛屽疄闄呮湭鍙戠敓鏀瑰啓蹇呴』鐢ㄧ粓鎬佺‘璁ゃ€?
+          # 构建后逐字节比对 Cargo.lock：fetch --locked 只证明构建前的锁文件有效，
+          # 无法覆盖构建期间所有写锁文件的路径，实际未发生改写必须用终态确认。
           if ((Get-FileHash -Algorithm SHA256 'Cargo.lock').Hash -ne
               (Get-FileHash -Algorithm SHA256 (Join-Path $env:RUNNER_TEMP 'Cargo.lock.checked-out')).Hash) {
-            throw '鏋勫缓鏈熼棿 Cargo.lock 鍙戠敓鍙樺寲锛汼DK cargo build 鏈攣瀹氫緷璧栵紝绂佹鍙戝竷銆?
+            throw '构建期间 Cargo.lock 发生变化；SDK cargo build 未锁定依赖，禁止发布。'
           }
       - name: Ad-hoc sign and verify macOS Sidecar
         if: runner.os == 'macOS' && matrix.platform != 'any'
@@ -198,14 +198,14 @@ jobs:
           PY
           )"
           test -f "$binary"
-          # 鏈湴绛惧悕淇濈暀 Mach-O 浠ｇ爜瀹屾暣鎬э紝涓嶅０绉拌瘉鏄庡彂甯冭€呰韩浠芥垨閫氳繃 Gatekeeper銆?
+          # 本地签名保留 Mach-O 代码完整性，不声称证明发布者身份或通过 Gatekeeper。
           codesign --force --sign - "$binary"
           codesign --verify --strict --verbose=2 "$binary"
       - name: Check Sidecar conformance before packaging
         if: matrix.platform != 'any'
         shell: pwsh
         run: |
-          # 浣跨敤鏋勫缓娓呭崟瑙ｆ瀽鍏ュ彛锛岀‘淇濊窇杩囧崗璁鏌ョ殑鏄渶缁堝皢鎵撳叆褰掓。鐨勫彲鎵ц鏂囦欢銆?
+          # 使用构建清单解析入口，确保跑过协议检查的是最终将打入归档的可执行文件。
           $buildRoot = Join-Path $PWD '.kerminal/build'
           $manifest = Get-Content -LiteralPath (Join-Path $buildRoot 'kerminal-plugin.json') -Raw | ConvertFrom-Json
           $main = $manifest.runtime.main.($env:PLUGIN_PLATFORM)
@@ -220,7 +220,7 @@ jobs:
           & kerminal-plugin package --platform $env:PLUGIN_PLATFORM @policy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $packages = @(Get-ChildItem -Path '.kerminal/packages/*.kplugin' -File)
-          if ($packages.Count -ne 1) { throw '姣忎釜骞冲彴蹇呴』鎭板ソ鐢熸垚涓€涓彃浠跺寘銆? }
+          if ($packages.Count -ne 1) { throw '每个平台必须恰好生成一个插件包。' }
           & kerminal-plugin check $packages[0].FullName --platform $env:PLUGIN_PLATFORM @policy
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload candidate
@@ -263,28 +263,28 @@ jobs:
           with open('kerminal-plugin.json', encoding='utf-8') as source:
               manifest = json.load(source)
           runtime = manifest['runtime']['kind']
-          # 鏈熸湜闆嗗悎鐩存帴鏉ヨ嚜 plan 闃舵杈撳嚭鐨勫钩鍙板垪琛細plan 宸叉牳瀵规竻鍗曚笌鐭╅樀涓€鑷达紝
-          # publish 鍙帴鍙椾笌鍚屼竴鍒楄〃瀹屽叏鐩哥瓑鐨勮祫浜ч泦鍚堬紝鏉滅粷涓ゅ娓呭崟婕傜Щ銆?
+          # 期望集合直接来自 plan 阶段输出的平台列表：plan 已核对清单与矩阵一致，
+          # publish 只接受与同一列表完全相等的资产集合，杜绝两处清单漂移。
           platforms = json.loads(os.environ['EXPECTED_PLATFORMS'])
           if runtime == 'sidecar':
               expected_platforms = ['windows-x86_64', 'linux-x86_64', 'macos-x86_64', 'macos-aarch64']
           elif runtime == 'none':
               expected_platforms = ['any']
           else:
-              raise SystemExit('鏈煡 runtime.kind锛涙敮鎸?sidecar 鍜?none')
+              raise SystemExit('未知 runtime.kind；支持 sidecar 和 none')
           if sorted(platforms) != sorted(expected_platforms):
-              raise SystemExit(f'plan 骞冲彴鍒楄〃涓?runtime.kind 涓嶄竴鑷达細{platforms}')
+              raise SystemExit(f'plan 平台列表与 runtime.kind 不一致：{platforms}')
           expected = {f"{manifest['id']}-{manifest['version']}-{platform}.kplugin" for platform in platforms}
           actual = {path.name for path in Path('dist').glob('*.kplugin') if path.is_file()}
           if actual != expected:
-              raise SystemExit(f'鎻掍欢璧勪骇闆嗗悎涓嶅畬鏁存垨鍖呭惈澶氫綑鏂囦欢锛歟xpected={expected}, actual={actual}')
+              raise SystemExit(f'插件资产集合不完整或包含多余文件：expected={expected}, actual={actual}')
           if os.environ['GITHUB_REF_NAME'] != 'v' + manifest['version']:
-              raise SystemExit('tag 涓庢竻鍗曠増鏈笉涓€鑷?)
-          # 甯傚満鏉＄洰渚濊禆鐨勬竻鍗曞瓧娈靛繀椤诲湪浠讳綍 gh release 鍐欐搷浣滀箣鍓嶅畬鎴愭湰鍦版牎楠岋紝
-          # 鍚﹀垯鍙戝竷鎴愬姛鍚庢祦绋嬩粛鍙兘鍥犳牎楠屽け璐ヨ€屾爣绾紝鐣欎笅鍗婂畬鎴愮殑鍙戝竷鐘舵€併€?
+              raise SystemExit('tag 与清单版本不一致')
+          # 市场条目依赖的清单字段必须在任何 gh release 写操作之前完成本地校验，
+          # 否则发布成功后流程仍可能因校验失败而标红，留下半完成的发布状态。
           categories = manifest.get('categories', [])
           if not isinstance(categories, list) or not all(isinstance(category, str) for category in categories):
-              raise SystemExit('娓呭崟 categories 蹇呴』鏄瓧绗︿覆鏁扮粍')
+              raise SystemExit('清单 categories 必须是字符串数组')
           entry = '\n'.join([
               'repository = ' + json.dumps('https://github.com/' + os.environ['GITHUB_REPOSITORY'], ensure_ascii=False),
               'categories = ' + json.dumps(categories, ensure_ascii=False),
@@ -293,9 +293,9 @@ jobs:
               'version = ' + json.dumps(manifest['version'], ensure_ascii=False),
               'tag = ' + json.dumps(os.environ['GITHUB_REF_NAME'], ensure_ascii=False),
           ])
-          # 鏍￠獙閫氳繃鍗崇敓鎴愭潯鐩枃浠讹紱灞曠ず step 鍙礋璐ｅ啓鍏?Step Summary锛屼笉鍐嶆壙鎷呮牎楠屻€?
+          # 校验通过即生成条目文件；展示 step 只负责写入 Step Summary，不再承担校验。
           Path(os.environ['RUNNER_TEMP']).joinpath('marketplace-entry.toml').write_text(
-              '### 甯傚満鏉＄洰锛歱lugins/' + manifest['id'] + '.toml\n\n```toml\n' + entry + '\n```\n',
+              '### 市场条目：plugins/' + manifest['id'] + '.toml\n\n```toml\n' + entry + '\n```\n',
               encoding='utf-8',
           )
           PY
@@ -319,7 +319,7 @@ jobs:
           expected = {path.name for path in Path('dist').glob('*.kplugin')}
           existing = {asset['name'] for asset in release['assets']}
           if any(name.endswith('.kplugin') and name not in expected for name in existing):
-              raise SystemExit('宸叉湁 Release 鍖呭惈涓嶅睘浜庢湰娆″彂甯冪殑鎻掍欢鍖?)
+              raise SystemExit('已有 Release 包含不属于本次发布的插件包')
           with open(Path(os.environ['RUNNER_TEMP']) / 'existing-assets.txt', 'w', encoding='utf-8') as output:
               output.write('\n'.join(sorted(existing)) + '\n')
           with open(Path(os.environ['RUNNER_TEMP']) / 'release-is-draft.txt', 'w', encoding='utf-8') as output:
@@ -330,16 +330,16 @@ jobs:
             name="$(basename "$asset")"
             if grep -Fxq -- "$name" "${RUNNER_TEMP}/existing-assets.txt"; then
               gh release download "$RELEASE_TAG" --pattern "$name" --dir "${RUNNER_TEMP}/existing-plugin-assets"
-              cmp "$asset" "${RUNNER_TEMP}/existing-plugin-assets/${name}" || { echo '宸叉湁鍚屽悕 Release 璧勪骇鍐呭涓嶅悓锛屾嫆缁濊鐩栥€? >&2; exit 1; }
+              cmp "$asset" "${RUNNER_TEMP}/existing-plugin-assets/${name}" || { echo '已有同名 Release 资产内容不同，拒绝覆盖。' >&2; exit 1; }
             else
               if [[ "$(cat "${RUNNER_TEMP}/release-is-draft.txt")" != 'true' ]]; then
-                echo '宸叉湁鍏紑 Release 缂哄皯璧勪骇锛岃鍏堜汉宸ュ鐞嗐€? >&2
+                echo '已有公开 Release 缺少资产，请先人工处理。' >&2
                 exit 1
               fi
               gh release upload "$RELEASE_TAG" "$asset"
             fi
           done
-          # 鍙戝竷鍓嶅洖璇诲叏閮ㄨ祫浜э紝閬垮厤閮ㄥ垎涓婁紶琚綋鎴愬畬鏁?Release銆?
+          # 发布前回读全部资产，避免部分上传被当成完整 Release。
           mkdir -p "${RUNNER_TEMP}/verified-plugin-assets"
           for asset in dist/*.kplugin; do
             name="$(basename "$asset")"
@@ -353,7 +353,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # 娓呭崟瀛楁鏍￠獙涓庡競鍦烘潯鐩敓鎴愬凡鍦ㄣ€孷erify complete candidate set銆嶄腑浜庡彂甯冨墠瀹屾垚锛?
-          # 浣嗘湰姝ラ璇诲彇鏉＄洰鏂囦欢骞跺啓鍏?Step Summary 浠嶅彲鑳藉け璐ワ紝鍙戝竷鍚庣殑鎽樿璇诲彇鎴栧啓鍏?
-          # 澶辫触浼氭爣绾㈠凡瀹屾垚鐨勫彂甯冿紝杩欎笉灞炰簬鍙戝竷鍓嶆牎楠岄仐婕忋€?
+          # 清单字段校验与市场条目生成已在「Verify complete candidate set」中于发布前完成；
+          # 但本步骤读取条目文件并写入 Step Summary 仍可能失败，发布后的摘要读取或写入
+          # 失败会标红已完成的发布，这不属于发布前校验遗漏。
           cat "${RUNNER_TEMP}/marketplace-entry.toml" >> "${GITHUB_STEP_SUMMARY}"
