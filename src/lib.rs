@@ -12,7 +12,7 @@ use kerminal_plugin_sdk::{Result, Router};
 pub const PLUGIN_ID: &str = "kongweiguang.ssh-keygen";
 pub const PLUGIN_VERSION: &str = match option_env!("KERMINAL_PLUGIN_VERSION") {
     Some(version) => version,
-    None => "1.0.0",
+    None => "0.1.0",
 };
 
 /// 构造注册好全部视图处理器的插件路由器，供正式进程和内存管道集成测试复用。
