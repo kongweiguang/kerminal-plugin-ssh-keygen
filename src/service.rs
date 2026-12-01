@@ -23,8 +23,8 @@ use crate::{
     },
     keygen::{KeyAlgorithm, KeyMaterial, generate_keypair},
     storage::{
-        default_comment, default_ssh_dir, normalize_user_path, write_key_pair,
-        write_public_key_only,
+        default_comment, default_ssh_dir, local_key_options_from_entries, normalize_user_path,
+        scan_default_ssh_keys, write_key_pair, write_public_key_only,
     },
 };
 
@@ -44,13 +44,16 @@ pub(super) struct InstanceSession {
     pub(super) inspected: Option<InspectedSession>,
 }
 
-/// Tab 2 加载后的私钥会话：保留已解密对象用于后续改密/改注释另存。
+/// Tab 2 加载后的本地密钥会话：支持免口令只读公钥预览与已解密私钥两种状态。
+///
+/// 仅在用户显式解密本地私钥后才持有 `decrypted_key`，以便后续修改本机私钥口令或注释；
+/// 仅预览 `.pub` 时即可直接执行复制公钥与部署到 SSH 主机，全程不触碰私钥材料。
 ///
 /// @author kongweiguang
 pub(super) struct InspectedSession {
-    pub(super) decrypted_key: PrivateKey,
-    pub(super) material: KeyMaterial,
-    pub(super) source_path: String,
+    pub(super) decrypted_key: Option<PrivateKey>,
+    pub(super) public_key_openssh: String,
+    pub(super) private_path: Option<String>,
 }
 
 /// 跨请求共享的插件状态容器。
@@ -100,9 +103,9 @@ impl KeygenService {
         Ok(())
     }
 
-    /// 初始化视图实例：预填默认 `~/.ssh` 目录与 `<user>@<host>` 注释，并预拉取已保存 SSH 主机列表。
+    /// 初始化视图实例：预填默认 `~/.ssh` 目录与 `<user>@<host>` 注释，扫描本地已有密钥，并预拉取已保存 SSH 主机列表。
     ///
-    /// 主机列表读取失败不阻断面板打开，避免宿主暂无主机服务或瞬态异常影响核心密钥生成功能。
+    /// 主机列表读取或本地目录扫描异常均不阻断面板打开，保证核心生成能力随时可用。
     ///
     /// @author kongweiguang
     async fn handle_open(
@@ -118,10 +121,12 @@ impl KeygenService {
         }
         let ssh_dir = default_ssh_dir();
         let comment = default_comment();
-        let hosts = fetch_ssh_host_options(&cx, cancel)
+        let hosts = fetch_ssh_host_options(&cx, cancel.clone())
             .await
             .unwrap_or_default();
         let no_hosts = hosts.is_empty();
+        let local_keys = scan_local_key_options(cancel).await.unwrap_or_default();
+        let no_local_keys = local_keys.is_empty();
 
         Ok(json!({
             "data": {
@@ -131,7 +136,9 @@ impl KeygenService {
                 "reencryptDir": ssh_dir,
                 "fileName": KeyAlgorithm::Ed25519.default_filename(),
                 "sshHostOptions": hosts,
-                "noSshHosts": no_hosts
+                "noSshHosts": no_hosts,
+                "inspectKeyOptions": local_keys,
+                "noLocalKeys": no_local_keys
             }
         }))
     }
@@ -205,6 +212,19 @@ impl KeygenService {
                 self.action_deploy_host(&cx, &instance, &data, cancel.clone())
                     .await
             }
+            "inspect_refresh_local" => {
+                self.action_inspect_refresh_local(&data, cancel.clone())
+                    .await
+            }
+            "inspect_select_local" => {
+                self.action_inspect_select_local(&instance, &data, cancel.clone())
+                    .await
+            }
+            "inspect_refresh_hosts" => self.action_inspect_refresh_hosts(&cx, cancel.clone()).await,
+            "inspect_deploy_host" => {
+                self.action_inspect_deploy_host(&cx, &instance, &data, cancel.clone())
+                    .await
+            }
             "inspect_load" => {
                 self.action_inspect_load(&cx, &instance, &data, cancel.clone())
                     .await
@@ -236,6 +256,7 @@ impl KeygenService {
                         "inspectError": error.message,
                         "hasInspectError": true,
                         "inspectNotice": "",
+                        "inspectDeployNotice": "",
                         "actionError": error.message,
                         "hasError": false
                     })
@@ -458,10 +479,16 @@ impl KeygenService {
             _ => "保存完成".into(),
         };
         notify_host(cx, "success", &notice).await;
+        let local_keys = scan_local_key_options(CancellationToken::new())
+            .await
+            .unwrap_or_default();
+        let no_local_keys = local_keys.is_empty();
 
         Ok(json!({
             "patch": {
                 "saveNotice": notice,
+                "inspectKeyOptions": local_keys,
+                "noLocalKeys": no_local_keys,
                 "actionError": "",
                 "hasError": false
             }
@@ -508,35 +535,7 @@ impl KeygenService {
         }
         .ok_or_else(|| business_error("请先生成密钥对再部署"))?;
 
-        let script = build_authorized_keys_script(&public_key).map_err(business_error)?;
-        let response = cx
-            .request(
-                "ssh.exec",
-                json!({
-                    "hostId": host_id,
-                    "command": script,
-                    "timeoutMs": SSH_DEPLOY_TIMEOUT_MS
-                }),
-                cancel,
-            )
-            .await
-            .map_err(|error| {
-                if error.code == CANCELLED_CODE {
-                    error
-                } else {
-                    business_error(format!("部署公钥失败：{}", error.message))
-                }
-            })?;
-
-        let outcome = interpret_deploy_response(&response).map_err(business_error)?;
-        let notice = match outcome {
-            DeployOutcome::Added => "公钥已成功追加到远端 ~/.ssh/authorized_keys（权限 600）",
-            DeployOutcome::AlreadyExists => {
-                "该公钥已存在于远端 ~/.ssh/authorized_keys，无需重复添加"
-            }
-        };
-        notify_host(cx, "success", notice).await;
-
+        let notice = deploy_public_key_to_host(cx, &host_id, &public_key, cancel).await?;
         Ok(json!({
             "patch": {
                 "deployNotice": notice,
@@ -570,10 +569,71 @@ fn generated_summary_patch(material: &KeyMaterial) -> Value {
     })
 }
 
+/// 复用的公钥远端部署编排：经 `ssh.exec` 幂等追加公钥至远端 `authorized_keys` 并发送轻提示。
+///
+/// Tab 1（新生成密钥）与 Tab 2（本地已有密钥）共享同一套部署契约，保证校验、超时与提示一致。
+///
+/// @author kongweiguang
+pub(super) async fn deploy_public_key_to_host(
+    cx: &Context,
+    host_id: &str,
+    public_key: &str,
+    cancel: CancellationToken,
+) -> Result<&'static str> {
+    let script = build_authorized_keys_script(public_key).map_err(business_error)?;
+    let response = cx
+        .request(
+            "ssh.exec",
+            json!({
+                "hostId": host_id,
+                "command": script,
+                "timeoutMs": SSH_DEPLOY_TIMEOUT_MS
+            }),
+            cancel,
+        )
+        .await
+        .map_err(|error| {
+            if error.code == CANCELLED_CODE {
+                error
+            } else {
+                business_error(format!("部署公钥失败：{}", error.message))
+            }
+        })?;
+
+    let outcome = interpret_deploy_response(&response).map_err(business_error)?;
+    let notice = match outcome {
+        DeployOutcome::Added => "公钥已成功追加到远端 ~/.ssh/authorized_keys（权限 600）",
+        DeployOutcome::AlreadyExists => "该公钥已存在于远端 ~/.ssh/authorized_keys，无需重复添加",
+    };
+    notify_host(cx, "success", notice).await;
+    Ok(notice)
+}
+
+/// 在阻塞线程池中只读扫描 `~/.ssh` 目录并投影为动态下拉选项，响应宿主取消信号。
+///
+/// @author kongweiguang
+pub(super) async fn scan_local_key_options(cancel: CancellationToken) -> Result<Vec<Value>> {
+    let join = tokio::task::spawn_blocking(|| {
+        let entries = scan_default_ssh_keys();
+        local_key_options_from_entries(&entries)
+    });
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => Err(Error::new(CANCELLED_CODE, "cancelled")),
+        joined = join => match joined {
+            Ok(options) => Ok(options),
+            Err(_) => Err(business_error("扫描本地 ~/.ssh 目录任务意外中止")),
+        }
+    }
+}
+
 /// 向宿主请求 `hosts.list` 并投影 SSH 主机下拉选项。
 ///
 /// @author kongweiguang
-async fn fetch_ssh_host_options(cx: &Context, cancel: CancellationToken) -> Result<Vec<Value>> {
+pub(super) async fn fetch_ssh_host_options(
+    cx: &Context,
+    cancel: CancellationToken,
+) -> Result<Vec<Value>> {
     let response = cx.request("hosts.list", json!({}), cancel).await?;
     Ok(ssh_host_options_from_response(&response))
 }

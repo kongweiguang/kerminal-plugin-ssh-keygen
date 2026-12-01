@@ -106,6 +106,27 @@ pub struct KeyMaterial {
     pub encrypted: bool,
 }
 
+/// 仅从 OpenSSH `.pub` 公钥文件解析的非敏感摘要，支持免口令直接展示指纹、复制公钥和部署至 SSH 主机。
+///
+/// @author kongweiguang
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PublicKeySummary {
+    pub public_key_openssh: String,
+    pub fingerprint_sha256: String,
+    pub algorithm_badge: String,
+    pub spec_label: String,
+    pub comment: String,
+}
+
+/// 扫描本地 `~/.ssh` 私钥文件时提取的轻量元信息；不解密私钥，也不保留敏感材料。
+///
+/// @author kongweiguang
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PrivateKeyProbe {
+    pub algorithm_badge: Option<String>,
+    pub encrypted: Option<bool>,
+}
+
 /// 校验并清理注释文本：禁止换行与控制字符，避免破坏 OpenSSH 单行公钥格式。
 ///
 /// @author kongweiguang
@@ -199,6 +220,80 @@ pub fn inspect_private_key(
         .map_err(|_| KeygenError::CryptoFailed("编码私钥失败".into()))?;
     let material = summarize_key(&decrypted, private_pem, originally_encrypted)?;
     Ok((decrypted, material))
+}
+
+/// 解析单行 OpenSSH `.pub` 公钥文件并提取算法徽章、规格、SHA-256 指纹与注释。
+///
+/// 仅接受单条合法 OpenSSH 公钥，拒绝多行文件（如 `authorized_keys`）与非 UTF-8 内容，
+/// 让用户在 Tab 2 无需输入私钥口令即可查看公钥并直接部署到 SSH 主机。
+///
+/// @author kongweiguang
+pub fn inspect_public_key(raw: &[u8]) -> Result<PublicKeySummary, KeygenError> {
+    let text = std::str::from_utf8(raw)
+        .map_err(|_| {
+            KeygenError::ParseFailed("无法解析该公钥文件：内容不是有效 UTF-8 文本".into())
+        })?
+        .trim_start_matches('\u{feff}')
+        .trim();
+    if text.is_empty() {
+        return Err(KeygenError::ParseFailed("公钥文件内容为空".into()));
+    }
+    if text.contains('\n') || text.contains('\r') {
+        return Err(KeygenError::ParseFailed(
+            "检测到多行内容，请选择单条 OpenSSH 公钥文件（.pub）".into(),
+        ));
+    }
+    let parsed = ssh_key::PublicKey::from_openssh(text)
+        .map_err(|_| KeygenError::ParseFailed("无法解析该文件：不是有效的 OpenSSH 公钥".into()))?;
+    let public_key_openssh = parsed
+        .to_openssh()
+        .map_err(|_| KeygenError::CryptoFailed("重新编码 OpenSSH 公钥失败".into()))?;
+    let fingerprint_sha256 = parsed.fingerprint(HashAlg::Sha256).to_string();
+    let (algorithm_badge, spec_label) = describe_key_spec(parsed.key_data(), parsed.algorithm());
+    let comment = parsed.comment().to_string();
+
+    Ok(PublicKeySummary {
+        public_key_openssh,
+        fingerprint_sha256,
+        algorithm_badge,
+        spec_label,
+        comment,
+    })
+}
+
+/// 轻量探测文件内容是否为本地 SSH 私钥（OpenSSH PEM 或传统 PEM/PKCS#8），用于只读扫描 `~/.ssh`。
+///
+/// OpenSSH 格式即使已口令加密也可直接从公开头提取算法与加密状态，无需口令；
+/// 传统 PEM/PKCS#8 仅识别文件头返回占位元信息，方便用户看到并预览同目录 `.pub` 或获得格式转换提示。
+///
+/// @author kongweiguang
+pub fn probe_private_key_header(raw: &[u8]) -> Option<PrivateKeyProbe> {
+    let text = std::str::from_utf8(raw)
+        .ok()?
+        .trim_start_matches('\u{feff}')
+        .trim_start();
+    if text.starts_with("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        let parsed = PrivateKey::from_openssh(text.as_bytes()).ok()?;
+        let (badge, _) = describe_key_spec(parsed.public_key().key_data(), parsed.algorithm());
+        return Some(PrivateKeyProbe {
+            algorithm_badge: Some(badge),
+            encrypted: Some(parsed.is_encrypted()),
+        });
+    }
+    if text.starts_with("-----BEGIN RSA PRIVATE KEY-----")
+        || text.starts_with("-----BEGIN EC PRIVATE KEY-----")
+        || text.starts_with("-----BEGIN DSA PRIVATE KEY-----")
+        || text.starts_with("-----BEGIN PRIVATE KEY-----")
+        || text.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+    {
+        let encrypted = text.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----")
+            || text.contains("Proc-Type: 4,ENCRYPTED");
+        return Some(PrivateKeyProbe {
+            algorithm_badge: None,
+            encrypted: Some(encrypted),
+        });
+    }
+    None
 }
 
 /// 在 OpenSSH 私钥解析失败时识别常见误选文件格式，提供针对性操作建议。

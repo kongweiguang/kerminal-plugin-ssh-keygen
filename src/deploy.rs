@@ -11,6 +11,10 @@ use ssh_key::PublicKey;
 
 /// 从 `hosts.list` Host API 回执中筛选 SSH 主机，投影为原生视图 `select_options` 所需的 `{label, value}` 列表。
 ///
+/// 兼容旧版仅返回 `id`/`name`/`kind` 的响应；当宿主提供可选的 `username`/`host`/`port`/`group_name`
+/// 摘要字段时，格式化为 `名称 · user@host[:port] [分组名]`，便于用户在可搜索下拉框中按名称、IP、
+/// 用户名或分组名快速定位目标主机。
+///
 /// @author kongweiguang
 pub fn ssh_host_options_from_response(response: &Value) -> Vec<Value> {
     let Some(hosts) = response.get("hosts").and_then(Value::as_array) else {
@@ -24,21 +28,77 @@ pub fn ssh_host_options_from_response(response: &Value) -> Vec<Value> {
                 return None;
             }
             let id = host.get("id").and_then(Value::as_str)?.trim();
-            let name = host
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .unwrap_or(id);
             if id.is_empty() {
                 return None;
             }
+            let name = optional_non_empty_str(host, "name").unwrap_or(id);
+            let username = optional_non_empty_str(host, "username");
+            let address = optional_non_empty_str(host, "host");
+            let port = host.get("port").and_then(Value::as_u64);
+            let group_name = optional_non_empty_str(host, "group_name");
+            let label = format_ssh_host_label(name, username, address, port, group_name);
             Some(json!({
-                "label": name,
+                "label": label,
                 "value": id,
             }))
         })
         .collect()
+}
+
+/// 读取 JSON 对象中去空白后非空的字符串字段，缺失或空白均返回 `None`。
+///
+/// @author kongweiguang
+fn optional_non_empty_str<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
+/// 按统一格式拼接可搜索的 SSH 主机展示标签：`名称 · user@host[:port] [分组名]`。
+///
+/// 22 为默认 SSH 端口不冗余展示；当 `name` 已与连接目标完全一致时避免重复拼接；IPv6 地址附带端口时自动加方括号。
+///
+/// @author kongweiguang
+fn format_ssh_host_label(
+    name: &str,
+    username: Option<&str>,
+    host: Option<&str>,
+    port: Option<u64>,
+    group_name: Option<&str>,
+) -> String {
+    let endpoint = host.map(|address| {
+        let host_with_port = match port {
+            Some(p) if p != 0 && p != 22 => {
+                if address.contains(':') && !address.starts_with('[') {
+                    format!("[{address}]:{p}")
+                } else {
+                    format!("{address}:{p}")
+                }
+            }
+            _ => address.to_owned(),
+        };
+        match username {
+            Some(user) => format!("{user}@{host_with_port}"),
+            None => host_with_port,
+        }
+    });
+
+    let mut label = name.to_owned();
+    if let Some(target) = endpoint
+        && !target.is_empty()
+        && !name.eq_ignore_ascii_case(&target)
+    {
+        label.push_str(" · ");
+        label.push_str(&target);
+    }
+    if let Some(group) = group_name {
+        label.push_str(" [");
+        label.push_str(group);
+        label.push(']');
+    }
+    label
 }
 
 /// 为指定 OpenSSH 单行公钥构造无注入、幂等的远端 `authorized_keys` 追加脚本。

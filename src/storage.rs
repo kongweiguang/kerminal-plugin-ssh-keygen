@@ -7,16 +7,26 @@
 //! @author kongweiguang
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::Write,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use serde_json::{Value, json};
 use zeroize::Zeroizing;
+
+use crate::keygen::{inspect_public_key, probe_private_key_header};
 
 /// 读取本地私钥文件的字节上限（256 KiB），避免误选超大二进制文件占满进程内存。
 const MAX_PRIVATE_KEY_FILE_BYTES: usize = 256 * 1024;
+/// 读取本地 `.pub` 公钥文件的字节上限（64 KiB），避免误选大文本文件影响响应。
+const MAX_PUBLIC_KEY_FILE_BYTES: usize = 64 * 1024;
+/// 本地 `~/.ssh` 单层扫描最多返回的逻辑密钥条目数，低于宿主动态下拉上限（500）。
+const MAX_SCANNED_LOCAL_KEYS: usize = 200;
+/// 宿主动态下拉单条 `value` 的最大 UTF-8 字节长度约束。
+const MAX_SELECT_OPTION_VALUE_BYTES: usize = 512;
 /// 单次进程内生成临时文件名的递增序号，避免并发保存冲突。
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -56,7 +66,7 @@ impl StorageError {
     pub fn message_for_export(&self) -> String {
         match self {
             Self::AlreadyExists(path) => format!(
-                "公钥文件已存在：{}（如需替换或另存，请使用下方“修改口令或注释并另存”）",
+                "公钥文件已存在：{}（如需替换或另存，请使用下方“修改本地私钥保护口令 / 注释”）",
                 path.display()
             ),
             Self::Message(msg) => msg.clone(),
@@ -268,13 +278,312 @@ pub fn read_private_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>, StorageE
     if !metadata.is_file() {
         return Err(StorageError::Message("所选路径不是普通文件".into()));
     }
-    if metadata.len() as usize > MAX_PRIVATE_KEY_FILE_BYTES {
+    if metadata.len() > MAX_PRIVATE_KEY_FILE_BYTES as u64 {
         return Err(StorageError::Message(
             "文件体积超过 256 KiB，不像是有效的 SSH 私钥".into(),
         ));
     }
     let bytes = fs::read(path).map_err(|err| StorageError::io("读取私钥文件失败", err))?;
     Ok(Zeroizing::new(bytes))
+}
+
+/// 有界读取本地 `.pub` 公钥文件（上限 64 KiB），拒绝目录与超大文件。
+///
+/// @author kongweiguang
+pub fn read_public_key_file(path: &Path) -> Result<Vec<u8>, StorageError> {
+    if path.as_os_str().is_empty() {
+        return Err(StorageError::Message("请先选择公钥文件".into()));
+    }
+    let metadata = fs::metadata(path).map_err(|err| StorageError::io("无法访问公钥文件", err))?;
+    if !metadata.is_file() {
+        return Err(StorageError::Message("所选路径不是普通文件".into()));
+    }
+    if metadata.len() > MAX_PUBLIC_KEY_FILE_BYTES as u64 {
+        return Err(StorageError::Message(
+            "文件体积超过 64 KiB，不像是有效的 SSH 公钥".into(),
+        ));
+    }
+    fs::read(path).map_err(|err| StorageError::io("读取公钥文件失败", err))
+}
+
+/// 给定用户选中的单个路径后推导出的配套私钥/公钥路径对。
+///
+/// @author kongweiguang
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedKeyPaths {
+    pub private_path: Option<PathBuf>,
+    pub public_path: Option<PathBuf>,
+    pub selected_is_public: bool,
+}
+
+/// 根据用户选择的任意密钥路径（私钥或 `.pub` 公钥）解析其同目录配套文件，均拒绝符号链接。
+///
+/// 当用户选择 `id_ed25519` 时自动探测同目录 `id_ed25519.pub`；当用户选择 `id_ed25519.pub` 时
+/// 自动探测同目录 `id_ed25519`，支撑免口令直接看公钥与按需解密私钥的顺滑衔接。
+///
+/// @author kongweiguang
+pub fn resolve_key_pair_paths(selected: &Path) -> ResolvedKeyPaths {
+    let file_name = selected
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let is_pub =
+        file_name.len() > 4 && file_name[file_name.len() - 4..].eq_ignore_ascii_case(".pub");
+    if is_pub {
+        let base_name = &file_name[..file_name.len() - 4];
+        let private_path = selected
+            .parent()
+            .map(|dir| dir.join(base_name))
+            .filter(|candidate| is_regular_non_symlink(candidate));
+        let public_path = is_regular_non_symlink(selected).then(|| selected.to_path_buf());
+        ResolvedKeyPaths {
+            private_path,
+            public_path,
+            selected_is_public: true,
+        }
+    } else {
+        let private_path = is_regular_non_symlink(selected).then(|| selected.to_path_buf());
+        let public_path = selected
+            .parent()
+            .filter(|_| !file_name.is_empty())
+            .map(|dir| dir.join(format!("{file_name}.pub")))
+            .filter(|candidate| is_regular_non_symlink(candidate));
+        ResolvedKeyPaths {
+            private_path,
+            public_path,
+            selected_is_public: false,
+        }
+    }
+}
+
+/// `~/.ssh` 目录扫描出的逻辑密钥条目，将同名私钥与 `.pub` 公钥聚合成单项，避免下拉框重复列举。
+///
+/// @author kongweiguang
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LocalSshKeyEntry {
+    pub name: String,
+    pub private_path: Option<PathBuf>,
+    pub public_path: Option<PathBuf>,
+    pub algorithm_badge: Option<String>,
+    pub encrypted: Option<bool>,
+}
+
+impl LocalSshKeyEntry {
+    /// 返回下拉选项绑定的主文件路径：优先私钥路径，仅有公钥时返回 `.pub` 路径。
+    ///
+    /// @author kongweiguang
+    pub fn primary_path(&self) -> Option<&Path> {
+        self.private_path.as_deref().or(self.public_path.as_deref())
+    }
+
+    /// 生成面向用户与多关键词搜索的可读展示标签，例如 `id_ed25519 · Ed25519 · 有公钥` 或 `id_rsa · 仅私钥`。
+    ///
+    /// @author kongweiguang
+    pub fn display_label(&self) -> String {
+        let mut parts: Vec<&str> = Vec::with_capacity(3);
+        parts.push(&self.name);
+        if let Some(alg) = self.algorithm_badge.as_deref().filter(|s| !s.is_empty()) {
+            parts.push(alg);
+        }
+        let status = match (&self.private_path, &self.public_path) {
+            (Some(_), Some(_)) => "有公钥",
+            (Some(_), None) => "仅私钥",
+            (None, Some(_)) => "仅公钥",
+            (None, None) => "",
+        };
+        if !status.is_empty() {
+            parts.push(status);
+        }
+        parts.join(" · ")
+    }
+}
+
+/// 安全只读扫描指定 SSH 目录（仅一层常规文件），聚合私钥与 `.pub` 公钥为逻辑密钥列表。
+///
+/// 约束与安全取舍：
+/// - 拒绝符号链接目录及任何符号链接文件，避免路径逃逸；
+/// - 跳过 `known_hosts*`、`config*`、`authorized_keys*`、隐藏/临时文件、证书与超大文件；
+/// - 仅识别通过头校验的私钥和通过 OpenSSH 解析的 `.pub` 公钥，私钥字节以 `Zeroizing` 瞬时探测后立即释放。
+///
+/// @author kongweiguang
+pub fn scan_ssh_keys_in_dir(dir: &Path) -> Vec<LocalSshKeyEntry> {
+    let Ok(dir_meta) = fs::symlink_metadata(dir) else {
+        return Vec::new();
+    };
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Vec::new();
+    }
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+
+    let mut aggregated: BTreeMap<String, LocalSshKeyEntry> = BTreeMap::new();
+    for entry_res in read_dir {
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() || !file_type.is_file() {
+            continue;
+        }
+        let file_name_os = entry.file_name();
+        let Some(file_name) = file_name_os.to_str() else {
+            continue;
+        };
+        if should_skip_ssh_dir_filename(file_name) {
+            continue;
+        }
+        let path = entry.path();
+        if !is_regular_non_symlink(&path) {
+            continue;
+        }
+        let Some(path_str) = path.to_str() else {
+            continue;
+        };
+        if path_str.len() > MAX_SELECT_OPTION_VALUE_BYTES {
+            continue;
+        }
+
+        let is_pub =
+            file_name.len() > 4 && file_name[file_name.len() - 4..].eq_ignore_ascii_case(".pub");
+        if is_pub {
+            let base_name = &file_name[..file_name.len() - 4];
+            if base_name.is_empty() || should_skip_ssh_dir_filename(base_name) {
+                continue;
+            }
+            let Ok(bytes) = read_public_key_file(&path) else {
+                continue;
+            };
+            let Ok(summary) = inspect_public_key(&bytes) else {
+                continue;
+            };
+            let item = aggregated
+                .entry(base_name.to_owned())
+                .or_insert_with(|| LocalSshKeyEntry {
+                    name: base_name.to_owned(),
+                    private_path: None,
+                    public_path: None,
+                    algorithm_badge: None,
+                    encrypted: None,
+                });
+            item.public_path = Some(path);
+            item.algorithm_badge = Some(summary.algorithm_badge);
+        } else {
+            let Ok(bytes) = read_private_key_file(&path) else {
+                continue;
+            };
+            let Some(probe) = probe_private_key_header(&bytes) else {
+                continue;
+            };
+            let item = aggregated
+                .entry(file_name.to_owned())
+                .or_insert_with(|| LocalSshKeyEntry {
+                    name: file_name.to_owned(),
+                    private_path: None,
+                    public_path: None,
+                    algorithm_badge: None,
+                    encrypted: None,
+                });
+            item.private_path = Some(path);
+            item.encrypted = probe.encrypted;
+            if item.algorithm_badge.is_none() {
+                item.algorithm_badge = probe.algorithm_badge;
+            }
+        }
+    }
+
+    let mut entries: Vec<LocalSshKeyEntry> = aggregated.into_values().collect();
+    entries.sort_by(|a, b| {
+        default_key_sort_rank(&a.name)
+            .cmp(&default_key_sort_rank(&b.name))
+            .then_with(|| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            })
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    entries.truncate(MAX_SCANNED_LOCAL_KEYS);
+    entries
+}
+
+/// 扫描当前用户默认的 `~/.ssh` 目录，目录不存在或不可读时返回空列表，不阻断面板打开。
+///
+/// @author kongweiguang
+pub fn scan_default_ssh_keys() -> Vec<LocalSshKeyEntry> {
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    scan_ssh_keys_in_dir(&home.join(".ssh"))
+}
+
+/// 将本地密钥扫描条目投影为原生视图 `select_options` 所需的 `{label, value}` 列表。
+///
+/// @author kongweiguang
+pub fn local_key_options_from_entries(entries: &[LocalSshKeyEntry]) -> Vec<Value> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let path = entry.primary_path()?.to_str()?;
+            if path.is_empty() || path.len() > MAX_SELECT_OPTION_VALUE_BYTES {
+                return None;
+            }
+            Some(json!({
+                "label": entry.display_label(),
+                "value": path,
+            }))
+        })
+        .collect()
+}
+
+/// 判断目录项是否为非符号链接的普通文件，双重防止目录遍历期间符号链接替换。
+///
+/// @author kongweiguang
+fn is_regular_non_symlink(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|meta| !meta.file_type().is_symlink() && meta.is_file())
+        .unwrap_or(false)
+}
+
+/// 过滤 `~/.ssh` 中明确不属于用户密钥对的配置、主机指纹、授权列表、证书与临时文件。
+///
+/// @author kongweiguang
+fn should_skip_ssh_dir_filename(file_name: &str) -> bool {
+    if file_name.is_empty() || file_name.starts_with('.') {
+        return true;
+    }
+    let lower = file_name.to_ascii_lowercase();
+    if lower.starts_with("known_hosts")
+        || lower.starts_with("config")
+        || lower.starts_with("authorized_keys")
+        || lower.ends_with("-cert.pub")
+    {
+        return true;
+    }
+    lower.ends_with(".tmp")
+        || lower.ends_with(".bak")
+        || lower.ends_with(".old")
+        || lower.ends_with(".orig")
+        || lower.ends_with(".swp")
+        || lower.ends_with(".swo")
+        || lower.ends_with('~')
+        || lower.ends_with(".lock")
+        || lower.ends_with(".log")
+        || lower.ends_with(".ppk")
+}
+
+/// 为常见 OpenSSH 默认密钥名提供靠前排序权重，让 `id_ed25519` 等主密钥优先呈现在下拉顶部。
+///
+/// @author kongweiguang
+fn default_key_sort_rank(name: &str) -> u8 {
+    match name {
+        "id_ed25519" => 0,
+        "id_ecdsa" => 1,
+        "id_rsa" => 2,
+        _ => 3,
+    }
 }
 
 /// 校验或创建目标目录；拒绝符号链接目录，并在 Unix 上为新建目录设置 `0700` 权限。

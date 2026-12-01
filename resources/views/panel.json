@@ -31,22 +31,35 @@
     "deployNotice": "",
     "actionError": "",
     "hasError": false,
+    "inspectKeyOptions": [],
+    "noLocalKeys": true,
+    "inspectLocalKey": "",
+    "inspectLocalBusy": false,
     "inspectPath": "",
     "inspectUsePassphrase": false,
     "inspectPassphrase": "",
     "inspectBusy": false,
+    "inspectHint": "",
     "inspectError": "",
     "hasInspectError": false,
     "inspectHasKey": false,
+    "inspectHasPrivateKey": false,
+    "inspectHasPrivateFile": false,
+    "inspectNeedsDecryptNotice": false,
     "inspectAlgorithmBadge": "",
     "inspectEncrypted": false,
     "inspectUnencrypted": false,
+    "inspectPublicOnly": false,
     "inspectFingerprint": "",
     "inspectSpec": "",
     "inspectComment": "",
     "inspectHasComment": false,
     "inspectPublicKey": "",
     "inspectNotice": "",
+    "inspectShowDeploy": false,
+    "inspectDeployHostId": "",
+    "inspectDeployBusy": false,
+    "inspectDeployNotice": "",
     "showReencrypt": false,
     "reencryptComment": "",
     "reencryptUsePassphrase": false,
@@ -361,6 +374,39 @@
                 "gap": "sm",
                 "children": [
                   {
+                    "type": "row",
+                    "appearance": "between",
+                    "gap": "sm",
+                    "children": [
+                      {
+                        "type": "text",
+                        "text": "%inspect.local.label%",
+                        "appearance": "label"
+                      },
+                      {
+                        "type": "button",
+                        "label": "%inspect.local.refresh%",
+                        "icon": "refresh-cw",
+                        "variant": "ghost",
+                        "action": "inspect_refresh_local",
+                        "busy": "$inspectLocalBusy"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "input",
+                    "bind": "inspectLocalKey",
+                    "placeholder": "%inspect.local.placeholder%",
+                    "select_options": "$inspectKeyOptions",
+                    "on_change": "inspect_select_local"
+                  },
+                  {
+                    "type": "notice",
+                    "text": "%inspect.local.empty%",
+                    "tone": "muted",
+                    "visible": "$noLocalKeys"
+                  },
+                  {
                     "type": "path",
                     "bind": "inspectPath",
                     "label": "%inspect.path.label%",
@@ -385,6 +431,11 @@
                     ]
                   },
                   {
+                    "type": "notice",
+                    "text": "$inspectHint",
+                    "tone": "muted"
+                  },
+                  {
                     "type": "row",
                     "appearance": "between",
                     "gap": "sm",
@@ -392,7 +443,7 @@
                       {
                         "type": "button",
                         "label": "%inspect.action.load%",
-                        "icon": "folder-open",
+                        "icon": "lock-open",
                         "variant": "primary",
                         "action": "inspect_load",
                         "busy": "$inspectBusy",
@@ -444,6 +495,12 @@
                         "text": "%badge.unencrypted%",
                         "tone": "muted",
                         "visible": "$inspectUnencrypted"
+                      },
+                      {
+                        "type": "badge",
+                        "text": "%badge.publicLoaded%",
+                        "tone": "default",
+                        "visible": "$inspectPublicOnly"
                       }
                     ]
                   },
@@ -493,7 +550,8 @@
                         "icon": "save",
                         "variant": "secondary",
                         "action": "inspect_export_public",
-                        "busy": "$inspectBusy"
+                        "busy": "$inspectBusy",
+                        "visible": "$inspectHasPrivateKey"
                       }
                     ]
                   },
@@ -501,6 +559,63 @@
                     "type": "notice",
                     "text": "$inspectNotice",
                     "tone": "success"
+                  },
+                  {
+                    "type": "switch",
+                    "bind": "inspectShowDeploy",
+                    "label": "%deploy.toggle.label%"
+                  },
+                  {
+                    "type": "stack",
+                    "gap": "sm",
+                    "visible": "$inspectShowDeploy",
+                    "children": [
+                      {
+                        "type": "row",
+                        "appearance": "between",
+                        "gap": "sm",
+                        "children": [
+                          {
+                            "type": "text",
+                            "text": "%deploy.host.label%",
+                            "appearance": "label"
+                          },
+                          {
+                            "type": "button",
+                            "icon": "refresh-cw",
+                            "variant": "ghost",
+                            "action": "inspect_refresh_hosts",
+                            "busy": "$hostsBusy"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "input",
+                        "bind": "inspectDeployHostId",
+                        "placeholder": "%deploy.host.placeholder%",
+                        "select_options": "$sshHostOptions"
+                      },
+                      {
+                        "type": "notice",
+                        "text": "%deploy.noHosts%",
+                        "tone": "muted",
+                        "visible": "$noSshHosts"
+                      },
+                      {
+                        "type": "button",
+                        "label": "%deploy.action.deploy%",
+                        "icon": "upload",
+                        "variant": "secondary",
+                        "action": "inspect_deploy_host",
+                        "busy": "$inspectDeployBusy",
+                        "requires_text": "$inspectDeployHostId"
+                      },
+                      {
+                        "type": "notice",
+                        "text": "$inspectDeployNotice",
+                        "tone": "success"
+                      }
+                    ]
                   }
                 ]
               },
@@ -509,61 +624,80 @@
                 "title": "%reencrypt.title%",
                 "appearance": "grouped",
                 "gap": "sm",
-                "visible": "$inspectHasKey",
+                "visible": "$inspectHasPrivateFile",
                 "children": [
                   {
-                    "type": "switch",
-                    "bind": "showReencrypt",
-                    "label": "%reencrypt.toggle.label%"
+                    "type": "text",
+                    "text": "%reencrypt.desc%",
+                    "tone": "muted",
+                    "appearance": "caption"
+                  },
+                  {
+                    "type": "notice",
+                    "text": "%reencrypt.needsDecrypt%",
+                    "tone": "muted",
+                    "visible": "$inspectNeedsDecryptNotice"
                   },
                   {
                     "type": "stack",
                     "gap": "sm",
-                    "visible": "$showReencrypt",
+                    "visible": "$inspectHasPrivateKey",
                     "children": [
                       {
-                        "type": "input",
-                        "bind": "reencryptComment",
-                        "label": "%reencrypt.comment.label%",
-                        "placeholder": "%generate.comment.placeholder%"
-                      },
-                      {
                         "type": "switch",
-                        "bind": "reencryptUsePassphrase",
-                        "label": "%reencrypt.passphrase.toggle%"
+                        "bind": "showReencrypt",
+                        "label": "%reencrypt.toggle.label%"
                       },
                       {
-                        "type": "input",
-                        "bind": "reencryptPassphrase",
-                        "label": "%reencrypt.passphrase.label%",
-                        "placeholder": "%reencrypt.passphrase.placeholder%",
-                        "visible": "$reencryptUsePassphrase"
-                      },
-                      {
-                        "type": "path",
-                        "bind": "reencryptDir",
-                        "label": "%save.dir.label%",
-                        "mode": "directory"
-                      },
-                      {
-                        "type": "input",
-                        "bind": "reencryptFileName",
-                        "label": "%save.fileName.label%",
-                        "placeholder": "%save.fileName.placeholder%"
-                      },
-                      {
-                        "type": "checkbox",
-                        "bind": "reencryptOverwrite",
-                        "label": "%save.overwrite.label%"
-                      },
-                      {
-                        "type": "button",
-                        "label": "%reencrypt.action.save%",
-                        "icon": "shield-check",
-                        "variant": "primary",
-                        "action": "inspect_save_reencrypted",
-                        "busy": "$inspectBusy",
-                        "requires_text": "$reencryptFileName"
+                        "type": "stack",
+                        "gap": "sm",
+                        "visible": "$showReencrypt",
+                        "children": [
+                          {
+                            "type": "input",
+                            "bind": "reencryptComment",
+                            "label": "%reencrypt.comment.label%",
+                            "placeholder": "%generate.comment.placeholder%"
+                          },
+                          {
+                            "type": "switch",
+                            "bind": "reencryptUsePassphrase",
+                            "label": "%reencrypt.passphrase.toggle%"
+                          },
+                          {
+                            "type": "input",
+                            "bind": "reencryptPassphrase",
+                            "label": "%reencrypt.passphrase.label%",
+                            "placeholder": "%reencrypt.passphrase.placeholder%",
+                            "visible": "$reencryptUsePassphrase"
+                          },
+                          {
+                            "type": "path",
+                            "bind": "reencryptDir",
+                            "label": "%save.dir.label%",
+                            "mode": "directory"
+                          },
+                          {
+                            "type": "input",
+                            "bind": "reencryptFileName",
+                            "label": "%save.fileName.label%",
+                            "placeholder": "%save.fileName.placeholder%"
+                          },
+                          {
+                            "type": "checkbox",
+                            "bind": "reencryptOverwrite",
+                            "label": "%save.overwrite.label%"
+                          },
+                          {
+                            "type": "button",
+                            "label": "%reencrypt.action.save%",
+                            "icon": "shield-check",
+                            "variant": "primary",
+                            "action": "inspect_save_reencrypted",
+                            "busy": "$inspectBusy",
+                            "requires_text": "$reencryptFileName"
+                          }
+                        ]
                       }
                     ]
                   }

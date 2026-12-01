@@ -2,6 +2,8 @@
 //!
 //! @author kongweiguang
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use kerminal_plugin_ssh_keygen::{
     PLUGIN_ID, PLUGIN_VERSION, build_router,
     deploy::{
@@ -9,11 +11,12 @@ use kerminal_plugin_ssh_keygen::{
         ssh_host_options_from_response,
     },
     keygen::{
-        KeyAlgorithm, KeygenError, generate_keypair, inspect_private_key, reencrypt_private_key,
+        KeyAlgorithm, KeygenError, generate_keypair, inspect_private_key, inspect_public_key,
+        reencrypt_private_key,
     },
     storage::{
-        StorageError, normalize_user_path, read_private_key_file, validate_key_filename,
-        write_key_pair, write_public_key_only,
+        StorageError, local_key_options_from_entries, normalize_user_path, read_private_key_file,
+        scan_ssh_keys_in_dir, validate_key_filename, write_key_pair, write_public_key_only,
     },
 };
 use serde_json::{Value, json};
@@ -761,7 +764,7 @@ fn path_normalization_format_diagnostics_and_deploy_script_hardening() {
     assert!(
         conflict
             .message_for_export()
-            .contains("修改口令或注释并另存")
+            .contains("修改本地私钥保护口令 / 注释")
     );
 
     // 误选 .pub 公钥、PuTTY .ppk、传统 PEM 均给出针对性提示
@@ -907,4 +910,610 @@ async fn inspect_encrypted_key_auto_reveals_passphrase_field() {
     .await;
     let _ = read_frame(&mut host_reader).await;
     server.await.expect("join").expect("clean exit");
+}
+
+/// 验证 `ssh_host_options_from_response` 兼容旧响应并按统一可搜索格式拼接 `username`/`host`/`port`/`group_name`。
+///
+/// @author kongweiguang
+#[test]
+fn ssh_host_options_formats_searchable_labels_and_fallbacks() {
+    let response = json!({
+        "hosts": [
+            {
+                "id": "h-legacy",
+                "name": "Prod SSH",
+                "kind": "ssh",
+                "group_id": "g1"
+            },
+            {
+                "id": "h-default-port",
+                "name": "生产网关",
+                "kind": "ssh",
+                "username": "root",
+                "host": "10.0.1.5",
+                "port": 22
+            },
+            {
+                "id": "h-full",
+                "name": "生产网关",
+                "kind": "ssh",
+                "username": "root",
+                "host": "10.0.1.5",
+                "port": 2222,
+                "group_name": "核心机房"
+            },
+            {
+                "id": "h-no-user",
+                "name": "测试节点",
+                "kind": "ssh",
+                "host": "192.168.1.9",
+                "port": 2200,
+                "group_name": "测试环境"
+            },
+            {
+                "id": "h-ipv6",
+                "name": "IPv6 节点",
+                "kind": "ssh",
+                "username": "ops",
+                "host": "2001:db8::1",
+                "port": 2222
+            },
+            {
+                "id": "h-same-name",
+                "name": "10.0.0.8",
+                "kind": "ssh",
+                "host": "10.0.0.8",
+                "port": 22,
+                "group_name": "默认组"
+            },
+            {
+                "id": "h-rdp",
+                "name": "Windows",
+                "kind": "rdp",
+                "host": "10.0.0.9"
+            }
+        ]
+    });
+
+    let options = ssh_host_options_from_response(&response);
+    assert_eq!(options.len(), 6);
+    assert_eq!(
+        options[0],
+        json!({"label": "Prod SSH", "value": "h-legacy"})
+    );
+    assert_eq!(
+        options[1],
+        json!({"label": "生产网关 · root@10.0.1.5", "value": "h-default-port"})
+    );
+    assert_eq!(
+        options[2],
+        json!({"label": "生产网关 · root@10.0.1.5:2222 [核心机房]", "value": "h-full"})
+    );
+    assert_eq!(
+        options[3],
+        json!({"label": "测试节点 · 192.168.1.9:2200 [测试环境]", "value": "h-no-user"})
+    );
+    assert_eq!(
+        options[4],
+        json!({"label": "IPv6 节点 · ops@[2001:db8::1]:2222", "value": "h-ipv6"})
+    );
+    assert_eq!(
+        options[5],
+        json!({"label": "10.0.0.8 [默认组]", "value": "h-same-name"})
+    );
+}
+
+/// 验证本地 `~/.ssh` 只读扫描：正确聚合配对私钥+`.pub`、仅私钥、仅公钥，并跳过配置/指纹/临时文件与子目录。
+///
+/// @author kongweiguang
+#[test]
+fn scan_ssh_dir_aggregates_keys_and_skips_non_key_files() {
+    let dir = tempdir().expect("tempdir");
+
+    // 1. 配对的 Ed25519（带口令加密私钥 + .pub）
+    let ed = generate_keypair(KeyAlgorithm::Ed25519, "ed@local", Some("pass-ed")).unwrap();
+    write_key_pair(
+        dir.path(),
+        "id_ed25519",
+        &ed.private_key_openssh,
+        &ed.public_key_openssh,
+        false,
+    )
+    .unwrap();
+
+    // 2. 仅私钥（OpenSSH RSA-2048，无 .pub）
+    let rsa = generate_keypair(KeyAlgorithm::Rsa2048, "rsa@local", None).unwrap();
+    std::fs::write(
+        dir.path().join("id_rsa"),
+        rsa.private_key_openssh.as_bytes(),
+    )
+    .unwrap();
+
+    // 3. 仅私钥（传统 PEM，无算法头与 .pub）
+    std::fs::write(
+        dir.path().join("legacy_key"),
+        b"-----BEGIN RSA PRIVATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----\n",
+    )
+    .unwrap();
+
+    // 4. 仅 .pub 公钥
+    let ecdsa = generate_keypair(KeyAlgorithm::EcdsaP256, "pubonly@local", None).unwrap();
+    write_public_key_only(dir.path(), "deploy_only", &ecdsa.public_key_openssh, false).unwrap();
+
+    // 5. 应跳过的噪声文件与子目录
+    std::fs::write(
+        dir.path().join("known_hosts"),
+        b"github.com ssh-ed25519 AAA\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("known_hosts.old"),
+        b"gitlab.com ssh-ed25519 AAA\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("config"), b"Host *\n  User root\n").unwrap();
+    std::fs::write(dir.path().join("config.bak"), b"Host demo\n").unwrap();
+    std::fs::write(
+        dir.path().join("authorized_keys"),
+        ecdsa.public_key_openssh.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("authorized_keys2"),
+        ecdsa.public_key_openssh.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join(".kerminal-keygen-1.tmp"),
+        ed.private_key_openssh.as_bytes(),
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("random_notes.txt"), b"not a key").unwrap();
+    std::fs::create_dir(dir.path().join("nested")).unwrap();
+    std::fs::write(
+        dir.path().join("nested").join("id_nested"),
+        ed.private_key_openssh.as_bytes(),
+    )
+    .unwrap();
+
+    let entries = scan_ssh_keys_in_dir(dir.path());
+    let labels: Vec<String> = entries.iter().map(|e| e.display_label()).collect();
+    assert_eq!(entries.len(), 4, "unexpected entries: {labels:?}");
+
+    // id_ed25519 排第一
+    assert_eq!(entries[0].name, "id_ed25519");
+    assert_eq!(entries[0].display_label(), "id_ed25519 · Ed25519 · 有公钥");
+    assert!(entries[0].private_path.is_some());
+    assert!(entries[0].public_path.is_some());
+
+    // id_rsa 排第二（默认名优先）
+    assert_eq!(entries[1].name, "id_rsa");
+    assert_eq!(entries[1].display_label(), "id_rsa · RSA-2048 · 仅私钥");
+    assert!(entries[1].private_path.is_some());
+    assert!(entries[1].public_path.is_none());
+
+    // 其余按名称排序
+    assert_eq!(entries[2].name, "deploy_only");
+    assert_eq!(
+        entries[2].display_label(),
+        "deploy_only · ECDSA P-256 · 仅公钥"
+    );
+    assert!(entries[2].private_path.is_none());
+    assert!(entries[2].public_path.is_some());
+
+    assert_eq!(entries[3].name, "legacy_key");
+    assert_eq!(entries[3].display_label(), "legacy_key · 仅私钥");
+
+    let options = local_key_options_from_entries(&entries);
+    assert_eq!(options.len(), 4);
+    assert_eq!(options[0]["label"], "id_ed25519 · Ed25519 · 有公钥");
+    assert_eq!(
+        options[0]["value"],
+        dir.path().join("id_ed25519").to_string_lossy().as_ref()
+    );
+
+    // 单独校验 inspect_public_key 解析一致性
+    let summary = inspect_public_key(ed.public_key_openssh.as_bytes()).expect("parse .pub");
+    assert_eq!(summary.fingerprint_sha256, ed.fingerprint_sha256);
+    assert_eq!(summary.algorithm_badge, "Ed25519");
+    assert_eq!(summary.comment, "ed@local");
+}
+
+/// 端到端测试：选中带 `.pub` 的加密本地密钥无需口令即可直接解析公钥、复制并部署到已保存 SSH 主机；
+/// 同时验证手动加载 `.pub` 与选中加密仅私钥时自动展开口令输入。
+///
+/// @author kongweiguang
+#[tokio::test]
+async fn inspect_local_key_with_pub_previews_and_deploys_without_passphrase() {
+    let (mut host_write, plugin_read) = tokio::io::duplex(64 * 1024);
+    let (plugin_write, host_read) = tokio::io::duplex(64 * 1024);
+    let mut host_reader = BufReader::new(host_read);
+
+    let router = build_router().expect("build router");
+    let server = tokio::spawn(async move { router.run_with_io(plugin_read, plugin_write).await });
+
+    send_frame(
+        &mut host_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": "h:1",
+            "method": "initialize",
+            "params": {
+                "protocol": 1,
+                "plugin": { "id": PLUGIN_ID, "version": PLUGIN_VERSION },
+                "host_api": "1.1.0",
+                "locale": "zh-CN",
+                "theme": "dark",
+                "data_dir": "/tmp/test",
+                "generation": 1
+            }
+        }),
+    )
+    .await;
+    let _ = read_frame(&mut host_reader).await;
+    send_frame(
+        &mut host_write,
+        &json!({"jsonrpc": "2.0", "method": "initialized", "params": {}}),
+    )
+    .await;
+
+    // 打开面板：验证 hosts.list 格式化标签与 inspectKeyOptions 返回
+    send_frame(
+        &mut host_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": "h:2",
+            "method": "view.open",
+            "params": {
+                "view": "keygen.panel",
+                "instance": "inst-local",
+                "scope": { "kind": "tool", "tool": "keygen", "tab": null, "host": null }
+            }
+        }),
+    )
+    .await;
+    let open_resp =
+        drive_until_response(
+            &mut host_reader,
+            &mut host_write,
+            "h:2",
+            |method, _| match method {
+                "hosts.list" => json!({
+                    "hosts": [{
+                        "id": "gw-1",
+                        "name": "生产网关",
+                        "kind": "ssh",
+                        "username": "root",
+                        "host": "10.0.1.5",
+                        "port": 2222,
+                        "group_name": "生产"
+                    }]
+                }),
+                _ => json!({}),
+            },
+        )
+        .await;
+    assert_eq!(
+        open_resp["result"]["data"]["sshHostOptions"][0]["label"],
+        "生产网关 · root@10.0.1.5:2222 [生产]"
+    );
+    assert!(open_resp["result"]["data"]["inspectKeyOptions"].is_array());
+
+    // 准备带口令加密私钥 + .pub 的本地密钥对
+    let dir = tempdir().expect("tempdir");
+    let enc_pair =
+        generate_keypair(KeyAlgorithm::Ed25519, "ops@prod", Some("very-secret-pass")).unwrap();
+    let saved = write_key_pair(
+        dir.path(),
+        "id_prod_enc",
+        &enc_pair.private_key_openssh,
+        &enc_pair.public_key_openssh,
+        false,
+    )
+    .unwrap();
+    let priv_path = saved.private_path.unwrap();
+    let pub_path = saved.public_path.unwrap();
+
+    // 1. 触发 inspect_select_local：无需任何口令直接从 .pub 解析指纹与公钥
+    send_frame(
+        &mut host_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": "h:3",
+            "method": "view.action",
+            "params": {
+                "instance": "inst-local",
+                "action": "inspect_select_local",
+                "data": { "inspectLocalKey": priv_path.to_string_lossy() }
+            }
+        }),
+    )
+    .await;
+    let select_resp = read_frame(&mut host_reader).await;
+    let select_text = select_resp.to_string();
+    assert!(!select_text.contains("BEGIN OPENSSH PRIVATE KEY"));
+    assert_eq!(select_resp["result"]["patch"]["inspectHasKey"], true);
+    assert_eq!(select_resp["result"]["patch"]["inspectPublicOnly"], true);
+    assert_eq!(
+        select_resp["result"]["patch"]["inspectHasPrivateFile"],
+        true
+    );
+    assert_eq!(
+        select_resp["result"]["patch"]["inspectHasPrivateKey"],
+        false
+    );
+    assert_eq!(
+        select_resp["result"]["patch"]["inspectFingerprint"],
+        enc_pair.fingerprint_sha256
+    );
+    assert_eq!(
+        select_resp["result"]["patch"]["inspectPublicKey"],
+        enc_pair.public_key_openssh
+    );
+
+    // 2. 免口令预览状态下直接部署公钥到 SSH 主机
+    let mut deployed_host_id = String::new();
+    let mut deployed_cmd = String::new();
+    send_frame(
+        &mut host_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": "h:4",
+            "method": "view.action",
+            "params": {
+                "instance": "inst-local",
+                "action": "inspect_deploy_host",
+                "data": { "inspectDeployHostId": "gw-1" }
+            }
+        }),
+    )
+    .await;
+    let deploy_resp = drive_until_response(
+        &mut host_reader,
+        &mut host_write,
+        "h:4",
+        |method, params| {
+            if method == "ssh.exec" {
+                deployed_host_id = params["hostId"].as_str().unwrap_or_default().to_owned();
+                deployed_cmd = params["command"].as_str().unwrap_or_default().to_owned();
+                json!({
+                    "exitCode": 0,
+                    "signal": null,
+                    "success": true,
+                    "stdout": "KERMINAL_KEY_ADDED\n",
+                    "stderr": ""
+                })
+            } else {
+                json!({})
+            }
+        },
+    )
+    .await;
+    assert_eq!(deployed_host_id, "gw-1");
+    assert!(deployed_cmd.contains("authorized_keys"));
+    assert!(
+        deploy_resp["result"]["patch"]["inspectDeployNotice"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("authorized_keys")
+    );
+
+    // 3. 手动把 .pub 路径交给 inspect_load，同样免口令解析成功
+    send_frame(
+        &mut host_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": "h:5",
+            "method": "view.action",
+            "params": {
+                "instance": "inst-local",
+                "action": "inspect_load",
+                "data": {
+                    "inspectPath": pub_path.to_string_lossy(),
+                    "inspectUsePassphrase": false,
+                    "inspectPassphrase": ""
+                }
+            }
+        }),
+    )
+    .await;
+    let manual_pub_resp = read_frame(&mut host_reader).await;
+    assert_eq!(manual_pub_resp["result"]["patch"]["inspectHasKey"], true);
+    assert_eq!(
+        manual_pub_resp["result"]["patch"]["inspectPublicKey"],
+        enc_pair.public_key_openssh
+    );
+
+    // 4. 选中缺少 .pub 的加密仅私钥：自动展开口令框并提示输入口令
+    let priv_only_path = dir.path().join("id_enc_only");
+    std::fs::write(&priv_only_path, enc_pair.private_key_openssh.as_bytes()).unwrap();
+    send_frame(
+        &mut host_write,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": "h:6",
+            "method": "view.action",
+            "params": {
+                "instance": "inst-local",
+                "action": "inspect_select_local",
+                "data": { "inspectLocalKey": priv_only_path.to_string_lossy() }
+            }
+        }),
+    )
+    .await;
+    let need_pass_resp = read_frame(&mut host_reader).await;
+    assert_eq!(
+        need_pass_resp["result"]["patch"]["inspectUsePassphrase"],
+        true
+    );
+    assert_eq!(need_pass_resp["result"]["patch"]["inspectHasKey"], false);
+    assert!(
+        !need_pass_resp["result"]["patch"]["inspectHint"]
+            .as_str()
+            .unwrap_or_default()
+            .is_empty()
+    );
+
+    send_frame(
+        &mut host_write,
+        &json!({ "jsonrpc": "2.0", "id": "h:7", "method": "shutdown", "params": {} }),
+    )
+    .await;
+    let _ = read_frame(&mut host_reader).await;
+    server.await.expect("join").expect("clean exit");
+}
+
+/// 校验 `kerminal-plugin.json`、`resources/views/panel.json` 与中英 `l10n` 资源完整性、数据绑定与合法图标名。
+///
+/// @author kongweiguang
+#[test]
+fn panel_manifest_and_l10n_integrity() {
+    let manifest: Value =
+        serde_json::from_str(include_str!("../kerminal-plugin.json")).expect("parse manifest");
+    let panel: Value =
+        serde_json::from_str(include_str!("../resources/views/panel.json")).expect("parse panel");
+    let zh_cn: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../resources/l10n/zh-CN.json")).expect("parse zh-CN");
+    let en: BTreeMap<String, String> =
+        serde_json::from_str(include_str!("../resources/l10n/en.json")).expect("parse en");
+
+    // 1. 清单版本与权限声明核对
+    assert_eq!(manifest["version"], "0.1.0");
+    let permissions: BTreeSet<&str> = manifest["permissions"]
+        .as_array()
+        .expect("permissions array")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for required in ["full-access", "clipboard.write", "hosts.list", "ssh.exec"] {
+        assert!(
+            permissions.contains(required),
+            "missing required permission: {required}"
+        );
+    }
+
+    // 2. 中英文键集合完全一致且非空，核对新版 Tab 标题消除歧义
+    let zh_keys: BTreeSet<&String> = zh_cn.keys().collect();
+    let en_keys: BTreeSet<&String> = en.keys().collect();
+    assert_eq!(zh_keys, en_keys, "zh-CN and en l10n key sets diverged");
+    for (key, value) in &zh_cn {
+        assert!(!value.trim().is_empty(), "empty zh-CN l10n value for {key}");
+    }
+    for (key, value) in &en {
+        assert!(!value.trim().is_empty(), "empty en l10n value for {key}");
+    }
+    assert_eq!(
+        zh_cn.get("tab.generate").map(String::as_str),
+        Some("生成新密钥")
+    );
+    assert_eq!(en.get("tab.generate").map(String::as_str), Some("New Key"));
+    assert_eq!(
+        zh_cn.get("tab.inspect").map(String::as_str),
+        Some("本地已有密钥")
+    );
+    assert_eq!(
+        en.get("tab.inspect").map(String::as_str),
+        Some("Existing Keys")
+    );
+
+    // 3. 遍历 panel.json 与 manifest，核实所有 %key%、$binding 与 icon 名称均合法有效
+    let data_keys: BTreeSet<&str> = panel["data"]
+        .as_object()
+        .expect("panel data object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let valid_icons: BTreeSet<&str> = [
+        "key-round",
+        "sparkles",
+        "trash",
+        "copy",
+        "save",
+        "file-key",
+        "refresh-cw",
+        "upload",
+        "lock-open",
+        "shield-check",
+    ]
+    .into_iter()
+    .collect();
+
+    let mut used_l10n_keys: BTreeSet<String> = BTreeSet::new();
+    collect_and_verify_json_refs(&manifest, &zh_cn, None, &valid_icons, &mut used_l10n_keys);
+    collect_and_verify_json_refs(
+        &panel["root"],
+        &zh_cn,
+        Some(&data_keys),
+        &valid_icons,
+        &mut used_l10n_keys,
+    );
+
+    // 确保没有废弃未使用的 l10n 键残留
+    for key in zh_cn.keys() {
+        assert!(
+            used_l10n_keys.contains(key),
+            "unused l10n key in zh-CN.json / en.json: {key}"
+        );
+    }
+}
+
+/// 递归校验 JSON 节点中的 `%l10n%` 引用、`$data` 绑定与 `icon` 图标名。
+///
+/// @author kongweiguang
+fn collect_and_verify_json_refs(
+    value: &Value,
+    l10n: &BTreeMap<String, String>,
+    data_keys: Option<&BTreeSet<&str>>,
+    valid_icons: &BTreeSet<&str>,
+    used_l10n_keys: &mut BTreeSet<String>,
+) {
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                if k == "icon"
+                    && let Some(icon_name) = v.as_str()
+                {
+                    assert!(
+                        valid_icons.contains(icon_name),
+                        "unverified icon name: {icon_name}"
+                    );
+                }
+                if let Some(binding_set) = data_keys {
+                    if k == "bind"
+                        && let Some(name) = v.as_str()
+                    {
+                        assert!(
+                            binding_set.contains(name),
+                            "missing panel.data entry for bind: {name}"
+                        );
+                    }
+                    if let Some(s) = v.as_str()
+                        && let Some(binding) = s.strip_prefix('$')
+                    {
+                        assert!(
+                            binding_set.contains(binding),
+                            "missing panel.data entry for ${binding} (in field {k})"
+                        );
+                    }
+                }
+                collect_and_verify_json_refs(v, l10n, data_keys, valid_icons, used_l10n_keys);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_and_verify_json_refs(item, l10n, data_keys, valid_icons, used_l10n_keys);
+            }
+        }
+        Value::String(text) => {
+            if let Some(key) = text
+                .strip_prefix('%')
+                .and_then(|rest| rest.strip_suffix('%'))
+                && !key.is_empty()
+            {
+                assert!(l10n.contains_key(key), "missing l10n key: {key}");
+                used_l10n_keys.insert(key.to_owned());
+            }
+        }
+        _ => {}
+    }
 }
