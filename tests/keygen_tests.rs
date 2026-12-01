@@ -1377,8 +1377,8 @@ fn panel_manifest_and_l10n_integrity() {
     let en: BTreeMap<String, String> =
         serde_json::from_str(include_str!("../resources/l10n/en.json")).expect("parse en");
 
-    // 1. 清单版本与权限声明核对
-    assert_eq!(manifest["version"], "0.1.0");
+    // 1. 清单版本与权限声明核对（与 Cargo.toml 包版本保持一致）
+    assert_eq!(manifest["version"], env!("CARGO_PKG_VERSION"));
     let permissions: BTreeSet<&str> = manifest["permissions"]
         .as_array()
         .expect("permissions array")
