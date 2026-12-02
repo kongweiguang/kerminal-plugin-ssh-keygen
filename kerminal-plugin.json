@@ -9,7 +9,7 @@
     "en": "Generate, inspect, deploy, and re-encrypt OpenSSH key pairs locally",
     "zh-CN": "本地生成、查看已有密钥、部署公钥与改密保存 OpenSSH 密钥对"
   },
-  "version": "0.1.1",
+  "version": "0.1.2",
   "api": ">=1.1.0 <2.0.0",
   "publisher": "kongweiguang",
   "license": "GPL-3.0-or-later",
